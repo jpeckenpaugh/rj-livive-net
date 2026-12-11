@@ -199,6 +199,7 @@
       shopButton.onclick = closeShop.onclick = crashShopBtn.onclick = toggleShop;
       updateWallet();
       let state = 'ready', player, obstacles = [], spawnIn = 1.1, clouds = [], buildings = [];
+      let demoActive = false, demoDecisionIn = 0, nextScoreEvent = 500;
 
       function resize() {
         const r = game.getBoundingClientRect(); dpr = Math.min(devicePixelRatio || 1, 2);
@@ -241,8 +242,11 @@
           updateWallet();
           for (const key of Object.keys(powers)) activate(key);
         }
+        nextScoreEvent = 500;
+        demoDecisionIn = 0;
         player = {lane: 1, xLane: 1, elevation: roofHeight(1), jump: 0, jumpV: 0, slide: 0, run: 0};
         state = 'playing'; overlay.classList.add('hidden'); last = performance.now(); frame = requestAnimationFrame(loop);
+        gameEvent('state', { state: 'playing', demo: demoActive });
       }
       function laneX(lane, y) {
         const horizon = h * .47, roofY = h * .79;
@@ -549,6 +553,8 @@
         crashObstacle = obstacle;
         crouchHeld = false;
         state = 'over';
+        demoActive = false;
+        gameEvent('gameover', { score: Math.floor(points), distance: Math.floor(distance), label: 'crash', obstacle: obstacle?.type || 'unknown' });
         shopButton.hidden = true;
         overlay.classList.remove('hidden');
         titleEl.innerHTML = 'Run<br>over';
@@ -603,6 +609,7 @@
         }
         player.jump = player.elevation - floor;
         if (player.slide > 0) player.slide -= dt;
+        if (demoActive) runDemo(dt);
 
         const courseStep = travel / 270;
         spawnIn -= courseStep;
@@ -634,6 +641,7 @@
               coins++;
               points += 10 * multiplier;
               updateWallet();
+              if (points >= nextScoreEvent) { nextScoreEvent = points + 500; gameEvent('score', { score: Math.floor(points), distance: Math.floor(distance) }); }
             } else {
               activate(item.type);
             }
@@ -678,6 +686,91 @@
         draw();
         if (state === 'playing') frame = requestAnimationFrame(loop);
       }
+      function runDemo(dt) {
+        const ground = groundY();
+        const floor = roofHeight(player.lane);
+        const spring = hasPower('spring') ? 760 : 570;
+        for (const obstacle of obstacles) {
+          if (obstacle.lane !== player.lane) continue;
+          const gap = ground - obstacle.y;
+          if (gap > 240 || gap < -130) continue;
+          if (obstacle.type === 'bar') {
+            if (gap < 190) player.slide = Math.max(player.slide, .32);
+          } else if (player.elevation === floor && !player.jumpV && gap < 170) {
+            player.jumpV = spring;
+          }
+        }
+        demoDecisionIn -= dt;
+        if (demoDecisionIn > 0) return;
+        demoDecisionIn = .3;
+        const blocked = lane => obstacles.some(obstacle => obstacle.lane === lane && obstacle.y > ground - 320 && obstacle.y < ground - 60);
+        if (blocked(player.lane)) {
+          const safe = lanes.filter(lane => !blocked(lane))
+            .sort((a, b) => Math.abs(a - player.lane) - Math.abs(b - player.lane));
+          if (safe.length) changeLane(Math.sign(safe[0] - player.lane));
+        }
+        const target = pickups.find(item => item.y > ground - 420 && Math.abs(item.lane - player.lane) === 1);
+        if (target && Math.random() < .55) changeLane(Math.sign(target.lane - player.lane));
+      }
+      function gameEvent(type, extra = {}) {
+        try {
+          if (typeof CustomEvent === 'function' && typeof dispatchEvent === 'function') {
+            dispatchEvent(new CustomEvent('rooftopRush:event', { detail: Object.assign({ v: 1, type }, extra) }));
+          }
+        } catch {}
+      }
+      function demoStop(reason = 'api') {
+        if (!demoActive) return false;
+        demoActive = false;
+        crouchHeld = false;
+        gameEvent('state', { state, demo: false, label: reason });
+        return true;
+      }
+      function demoStart() {
+        if (state === 'shopping') {
+          shop.classList.add('hidden');
+          state = shopFrom || 'ready';
+        }
+        if (state !== 'playing') {
+          tutorial.classList.add('hidden');
+          reset();
+        }
+        demoActive = true;
+        demoDecisionIn = 0;
+        gameEvent('state', { state: 'playing', demo: true, label: 'demo' });
+        return true;
+      }
+      function demoRestart() {
+        if (state === 'shopping') {
+          shop.classList.add('hidden');
+          state = shopFrom || 'ready';
+        }
+        tutorial.classList.add('hidden');
+        demoActive = true;
+        reset();
+        return true;
+      }
+      window.rooftopRush = {
+        version: 1,
+        control: {
+          getState: () => ({
+            state,
+            demo: demoActive,
+            score: Math.floor(points),
+            distance: Math.floor(distance),
+            coins,
+            lane: player ? player.lane : null,
+            powers: Object.keys(active),
+          }),
+          startDemo: demoStart,
+          stopDemo: demoStop,
+          restart: demoRestart,
+        },
+      };
+      addEventListener('keydown', () => demoStop('user'), true);
+      addEventListener('pointerdown', () => demoStop('user'), true);
+      addEventListener('pointermove', () => demoStop('user'), true);
+      addEventListener('touchstart', () => demoStop('user'), true);
       shopButton.hidden = true;
       resize();addEventListener('resize',resize);
     })();
